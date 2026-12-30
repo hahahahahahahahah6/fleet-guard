@@ -58,13 +58,10 @@ class FleetGuardTest(unittest.TestCase):
                 p.kill()
             except OSError:
                 pass
-        # belt and suspenders: kill any leftover marker-tagged sleeps
-        for p in procutil.procs_with_env(MARKER):
-            if "sleep" in p["cmdline"]:
-                try:
-                    os.kill(p["pid"], signal.SIGKILL)
-                except OSError:
-                    pass
+        for p in self.procs:
+            p.wait(timeout=3)
+            if p.stdout:
+                p.stdout.close()
         os.environ.pop("FLEET_GUARD_STATE_DIR", None)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -74,7 +71,7 @@ class FleetGuardTest(unittest.TestCase):
             self.procs.append(_spawn_sleep(session="quota-test"))
         time.sleep(0.5)
         r = _run_cli(["hook", "pretooluse"], self.tmp,
-                     stdin_text=json.dumps({"session_id": "s1", "tool_name": "Bash"}),
+                     stdin_text=json.dumps({"session_id": "s1", "tool_name": "Bash", "tool_input": {"run_in_background": True}}),
                      FLEET_GUARD_BG_QUOTA="2")
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
@@ -172,7 +169,7 @@ class FleetGuardTest(unittest.TestCase):
         with open(os.path.join(scratch, "big.bin"), "wb") as fh:
             fh.write(b"x" * 5000)
         alerts = diskmod.check(_cfg({"scratch_dirs": [scratch],
-                                     "disk_max_bytes": 1000}))
+                                     "disk_max_bytes": 1000, "disk_min_free_bytes": 0}))
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["kind"], "over-limit")
         events = [rec["event"] for rec in ledger.tail(5)]
@@ -184,7 +181,7 @@ class FleetGuardTest(unittest.TestCase):
         with open(os.path.join(scratch, "big.bin"), "wb") as fh:
             fh.write(b"x" * 5000)
         alerts = diskmod.check(_cfg({"scratch_dirs": [scratch],
-                                     "disk_max_bytes": 1000,
+                                     "disk_max_bytes": 1000, "disk_min_free_bytes": 0,
                                      "disk_quarantine": True}))
         self.assertEqual(alerts[0]["kind"], "over-limit")
         self.assertIn("quarantined_to", alerts[0])
