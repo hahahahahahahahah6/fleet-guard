@@ -13,7 +13,7 @@ keeps the fleet from taking down the host.
 ## What it does
 
 1. **Cross-session background-process quota** — a `PreToolUse` hook counts
-   agent-attributed background processes *machine-wide*. Over the cap (default:
+   agent-attributed process-tree roots *machine-wide*. Foreground commands are never blocked. At the cap (default:
    half your CPU cores), the new background run is blocked with a message
    naming what's already running.
 2. **Stall watchdog** — register long-running processes with `fleet-guard watch
@@ -21,14 +21,12 @@ keeps the fleet from taking down the host.
    (default 600), the watchdog captures a diagnostic snapshot and kills the
    whole process tree — children first, `SIGTERM`, then `SIGKILL` for survivors.
 3. **SessionEnd reaping** — a `SessionEnd` hook kills leaked child process
-   trees the session left behind.
+   trees the session left behind. A missing or empty session ID reaps nothing.
 4. **Disk guard** — alerts (and optionally quarantines) when agent scratch dirs
    grow past a threshold, or their filesystem runs low on free space.
 5. **Append-only ledger** — every guard action lands in `~/.fleet-guard/ledger.jsonl`.
 
-**Fail-open by design.** Every hook and daemon pass is wrapped so that a guard
-that crashes exits 0 and lets the agent continue. A guard must never take down
-the agent it's protecting.
+**Fail-open guards.** Hooks, `watchdog-once`, and `disk-check` fail open. The daemon logs a failed pass and continues. Other CLI errors return a nonzero exit status.
 
 ## How this differs
 
@@ -131,6 +129,24 @@ Defaults live in code; override with `~/.fleet-guard/config.json` or
 | `disk_quarantine` | false | `FLEET_GUARD_DISK_QUARANTINE=1` |
 | `state_dir` | `~/.fleet-guard` | `FLEET_GUARD_STATE_DIR` |
 
+Configuration is read from `config.json` in `FLEET_GUARD_STATE_DIR` when set,
+or `~/.fleet-guard` otherwise. Defaults are overridden by the file and then by
+environment variables; invalid values fall back to defaults. The file may set
+`state_dir` when the environment variable is absent. `--state-dir` also selects
+the state directory and its config file.
+
+The watchdog records the process start time and command line at registration.
+On Linux it uses start time to detect PID reuse and deregisters a reused PID
+without killing it. Log paths are resolved when registered.
+
+Disk checks report separate alerts if a directory is both over its limit and
+on a low-free-space filesystem. Quarantine refuses the filesystem root, the
+user's home, the state directory, and their ancestors.
+
+CLI validation errors exit 2, unexpected errors exit 1, and `run` exits 127 for
+a missing command or 126 for an execution permission error. `watch rm` prints
+`not watched` and exits 0 for an unregistered PID.
+
 ## Ledger format
 
 `~/.fleet-guard/ledger.jsonl`, one JSON object per line:
@@ -142,7 +158,7 @@ Defaults live in code; override with `~/.fleet-guard/config.json` or
 ```
 
 Events: `hook.pretooluse-block`, `hook.stop-busy-alert`, `sessionend.reap`,
-`watch.add`, `watch.exit`, `watchdog.stall-kill`, `disk.alert`.
+`watch.add`, `watch.exit`, `watch.pid-reused`, `watchdog.stall-kill`, `disk.alert`.
 
 ## A note on "thread dumps"
 
@@ -158,7 +174,7 @@ that, point the `dump` path at your py-spy wrapper.
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v   # 11 tests, no network
+PYTHONPATH=src python3 -m unittest discover -s tests -v   # 20 tests, no network
 ```
 
 ## License
