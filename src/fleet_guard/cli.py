@@ -6,7 +6,7 @@ import json
 import os
 import sys
 
-from . import config, hooks, ledger
+from . import config, hooks, ledger, __version__
 from . import watchdog as wd
 from . import disk as diskmod
 
@@ -82,8 +82,11 @@ def cmd_run(args) -> int:
     """Launch a command attributed to a session: sets FLEET_GUARD_SESSION_ID."""
     env = dict(os.environ)
     env[config.ENV_MARKER] = args.session
-    os.execvpe(args.cmd[0], args.cmd, env)
-    return 127  # unreachable
+    try:
+        os.execvpe(args.cmd[0], args.cmd, env)
+    except OSError as exc:
+        print(f"fleet-guard: {exc}", file=sys.stderr)
+        return 127 if isinstance(exc, FileNotFoundError) else 126
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -91,6 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="fleet-guard",
         description="Machine-resource guard layer for fleets of coding-agent sessions.",
     )
+    ap.add_argument("--version", action="version", version=f"fleet-guard {__version__}")
     ap.add_argument("--state-dir", default=None,
                     help="override state dir (or FLEET_GUARD_STATE_DIR)")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -137,14 +141,37 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    if args.command == "run" and (not args.cmd or args.cmd[0] == "--"):
-        args.cmd = [c for c in args.cmd if c != "--"]
+    parser = build_parser()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Move state-dir options before subcommands, keeping run command arguments intact.
+    boundary = argv.index("--") if "--" in argv else len(argv)
+    for i in range(1, boundary):
+        if argv[i] == "--state-dir" and i + 1 < boundary:
+            argv = argv[i:i+2] + argv[:i] + argv[i+2:]
+            break
+        if argv[i].startswith("--state-dir="):
+            argv = [argv[i]] + argv[:i] + argv[i+1:]
+            break
+    args = parser.parse_args(argv)
+    if args.state_dir:
+        os.environ["FLEET_GUARD_STATE_DIR"] = args.state_dir
+    if args.command == "run":
+        if args.cmd and args.cmd[0] == "--":
+            args.cmd = args.cmd[1:]
+        if not args.session.strip() or not args.cmd:
+            parser.error("run requires a non-empty session and command")
+    if args.command == "ledger" and args.n <= 0:
+        parser.error("ledger -n must be greater than zero")
     try:
         return args.func(args)
-    except Exception as exc:  # noqa: BLE001 — fail-open by design
-        print(f"fleet-guard failed open ({exc}).", file=sys.stderr)
-        return 0
+    except ValueError as exc:
+        if args.command in ("watch", "daemon"):
+            parser.error(str(exc))
+        print(f"fleet-guard: {exc}", file=sys.stderr)
+        return 0 if args.command in ("hook", "watchdog-once", "disk-check") else 1
+    except Exception as exc:
+        print(f"fleet-guard: {exc}", file=sys.stderr)
+        return 0 if args.command in ("hook", "watchdog-once", "disk-check") else 1
 
 
 if __name__ == "__main__":
