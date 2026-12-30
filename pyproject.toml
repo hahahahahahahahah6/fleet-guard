@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fleet-guard"
-version = "0.1.0"
+version = "0.2.0"
 description = "Machine-resource guard layer for fleets of coding-agent sessions: background-process quotas, stall watchdog, leak reaping, disk guard."
 readme = "README.md"
 requires-python = ">=3.9"
