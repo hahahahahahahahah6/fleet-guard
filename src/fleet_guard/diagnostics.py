@@ -26,6 +26,8 @@ def _read(path: str) -> str | None:
 
 def snapshot(pid: int, outdir: str | Path) -> Path | None:
     """Write a diagnostic snapshot for pid; return the file path (None on failure)."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
     outdir = Path(outdir)
     try:
         outdir.mkdir(parents=True, exist_ok=True)
@@ -38,7 +40,7 @@ def snapshot(pid: int, outdir: str | Path) -> Path | None:
     }
     if procutil._IS_LINUX:
         data.update({
-            "cmdline": _read(f"/proc/{pid}/cmdline"),
+            "cmdline": (_read(f"/proc/{pid}/cmdline") or "").replace("\0", " ").strip(),
             "status": _read(f"/proc/{pid}/status"),
             "wchan": _read(f"/proc/{pid}/wchan"),
             "kernel_stack": _read(f"/proc/{pid}/stack"),
@@ -57,9 +59,12 @@ def snapshot(pid: int, outdir: str | Path) -> Path | None:
         data["ps"] = next(
             (p for p in procutil.iter_processes() if p["pid"] == pid), None
         )
-    dest = outdir / f"stall-{pid}-{int(time.time())}.json"
+    import tempfile
     try:
-        dest.write_text(json.dumps(data, indent=2, default=str))
+        fd, name = tempfile.mkstemp(prefix=f"stall-{pid}-{int(time.time())}-", suffix=".json", dir=outdir)
+        dest = Path(name)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(data, indent=2, default=str))
     except OSError:
         return None
     return dest
