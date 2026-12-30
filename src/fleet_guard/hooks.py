@@ -19,7 +19,8 @@ from .watchdog import live_watched
 def _read_input() -> dict:
     try:
         raw = sys.stdin.read()
-        return json.loads(raw) if raw.strip() else {}
+        data = json.loads(raw) if raw.strip() else {}
+        return data if isinstance(data, dict) else {}
     except (ValueError, OSError):
         return {}
 
@@ -30,10 +31,19 @@ def _block(reason: str) -> int:
     return 0
 
 
+def _roots(processes):
+    marked = {p["pid"] for p in processes}
+    protected = procutil.ancestor_pids() | {__import__("os").getpid()}
+    return [p for p in processes if p["pid"] not in protected and p.get("ppid") not in marked]
+
+
 def pretooluse(data: dict, cfg: dict) -> int:
     """Count agent background processes machine-wide; block over the cap."""
-    cap = int(cfg["bg_quota"])
-    running = procutil.procs_with_env(config.ENV_MARKER)
+    cfg = config.sanitize(cfg)
+    if not isinstance(data, dict) or not isinstance(data.get("tool_input"), dict) or data["tool_input"].get("run_in_background") is not True:
+        return 0
+    cap = cfg["bg_quota"]
+    running = _roots(procutil.procs_with_env(config.ENV_MARKER))
     if len(running) >= cap:
         sample = ", ".join(
             f"pid {p['pid']} ({p['cmdline'][:60]})" for p in running[:5]
@@ -54,14 +64,11 @@ def pretooluse(data: dict, cfg: dict) -> int:
 
 def sessionend(data: dict, cfg: dict) -> int:
     """Reap process trees the session left behind."""
-    session_id = str(data.get("session_id") or "")
-    roots = []
-    if session_id:
-        roots = procutil.procs_with_env(config.ENV_MARKER, session_id)
-    else:
-        # no session id: still try to catch this process's own children later;
-        # for now just scan for any marker (they are all agent-attributed)
-        roots = procutil.procs_with_env(config.ENV_MARKER)
+    cfg = config.sanitize(cfg)
+    session_id = data.get("session_id") if isinstance(data, dict) else None
+    if not isinstance(session_id, str) or not session_id.strip():
+        return 0
+    roots = _roots(procutil.procs_with_env(config.ENV_MARKER, session_id))
     reaped: list[int] = []
     for p in roots:
         result = procutil.kill_tree(p["pid"], cfg["kill_grace_s"])
@@ -77,6 +84,8 @@ def sessionend(data: dict, cfg: dict) -> int:
 
 def stop(data: dict, cfg: dict) -> int:
     """Warn when more than `busy_alert_threshold` watched processes are busy."""
+    cfg = config.sanitize(cfg)
+    data = data if isinstance(data, dict) else {}
     busy = live_watched(cfg)
     threshold = int(cfg["busy_alert_threshold"])
     if len(busy) > threshold:
