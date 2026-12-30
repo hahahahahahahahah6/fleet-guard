@@ -19,30 +19,42 @@ def path(cfg: dict | None = None) -> Path:
 
 def append(event: str, session_id: str | None = None, details: dict | None = None,
            cfg: dict | None = None) -> dict:
-    record = {
-        "ts": datetime.now(timezone.utc).isoformat(),
-        "event": event,
-        "session_id": session_id,
-        "details": details or {},
-    }
-    p = path(cfg)
-    with open(p, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, default=str) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
+    if session_id is not None and not isinstance(session_id, str):
+        try:
+            session_id = str(session_id)
+        except Exception:
+            session_id = None
+    if not isinstance(details, dict):
+        try:
+            details = {"value": str(details)} if details is not None else {}
+        except Exception:
+            details = {}
+    record = {"ts": datetime.now(timezone.utc).isoformat(), "event": event,
+              "session_id": session_id, "details": details}
+    payload = (json.dumps(record, default=str) + "\n").encode("utf-8")
+    fd = os.open(path(cfg), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        if os.write(fd, payload) != len(payload):
+            raise OSError("short ledger write")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     return record
 
 
 def tail(n: int = 20, cfg: dict | None = None) -> list[dict]:
-    p = path(cfg)
+    if n <= 0:
+        return []
     try:
-        lines = p.read_text(encoding="utf-8").splitlines()
+        lines = path(cfg).read_bytes().splitlines()
     except OSError:
         return []
     records = []
-    for line in lines[-n:]:
+    for line in lines:
         try:
-            records.append(json.loads(line))
-        except ValueError:
+            record = json.loads(line.decode("utf-8-sig"))
+            if isinstance(record, dict):
+                records.append(record)
+        except (ValueError, UnicodeError):
             continue
-    return records
+    return records[-n:]
